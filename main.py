@@ -1,6 +1,8 @@
 import cv2
 import pyautogui
 import sys
+import numpy as np
+import imageio
 from config import config
 from src.camera import Camera
 from src.hand_detector import HandDetector
@@ -38,11 +40,18 @@ def main():
     # Toggles
     show_landmarks = True
     show_fps = False
-    is_fullscreen = True
+    is_fullscreen = False  # Start in half-screen by default so it doesn't block the game
 
-    # Setup Full Screen Window
+    # Setup Window
     cv2.namedWindow("AI Gesture Controlled Angry Birds", cv2.WINDOW_NORMAL)
-    cv2.setWindowProperty("AI Gesture Controlled Angry Birds", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    
+    if is_fullscreen:
+        cv2.setWindowProperty("AI Gesture Controlled Angry Birds", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+    else:
+        # Set to exactly half screen and move to the right side
+        cv2.resizeWindow("AI Gesture Controlled Angry Birds", screen_width // 2, screen_height)
+        cv2.moveWindow("AI Gesture Controlled Angry Birds", screen_width // 2, 0)
+        
     cv2.setWindowProperty("AI Gesture Controlled Angry Birds", cv2.WND_PROP_TOPMOST, 1)
 
     print("Controls:")
@@ -51,7 +60,12 @@ def main():
     print("  R: Reset Calibration")
     print("  H: Toggle Hand Landmarks")
     print("  F: Toggle FPS")
-    print("  M: Toggle Full Screen")
+    print("  M: Toggle Full Screen / Half Screen")
+    print("  V: Toggle Video Recording")
+
+    # Video Recording Setup
+    out_video = None
+    is_recording = False
 
     try:
         retry_count = 0
@@ -138,6 +152,47 @@ def main():
             # elif calibration.get_reference():
             #     cv2.putText(img, "Calibrated", (w - 200, 50), cv2.FONT_HERSHEY_PLAIN, 2, config.COLOR_TEXT, 2)
 
+            if is_recording and out_video is not None:
+                try:
+                    # Capture the screen (returns PIL Image)
+                    screen_img = pyautogui.screenshot()
+                    screen_frame = np.array(screen_img) # This is RGB
+                    
+                    actual_h, actual_w = screen_frame.shape[:2]
+                    
+                    # Convert the camera frame to RGB for video writing
+                    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                    
+                    # Create Picture-in-Picture (PiP) from the camera
+                    pip_w = int(actual_w * 0.2) # 20% of screen width
+                    pip_h = int((pip_w / w) * h)
+                    pip_img = cv2.resize(img_rgb, (pip_w, pip_h))
+                    
+                    # Overlay PiP on bottom-right corner of screen
+                    margin = 20
+                    start_y = actual_h - pip_h - margin
+                    start_x = actual_w - pip_w - margin
+                    
+                    # Draw a white border around PiP
+                    cv2.rectangle(screen_frame, (start_x - 2, start_y - 2), 
+                                  (start_x + pip_w + 2, start_y + pip_h + 2), (255, 255, 255), 2)
+                                  
+                    screen_frame[start_y:start_y+pip_h, start_x:start_x+pip_w] = pip_img
+                    
+                    # Add a red REC indicator on the final recorded video
+                    cv2.circle(screen_frame, (actual_w - 50, 50), 15, (255, 0, 0), cv2.FILLED) # Red in RGB
+                    cv2.putText(screen_frame, "REC", (actual_w - 120, 60), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 0, 0), 3)
+
+                    # Write the combined frame to the video
+                    out_video.append_data(screen_frame)
+                    
+                except Exception as e:
+                    print(f"Recording error: {e}")
+
+                # Add a red recording indicator to the displayed camera window as well
+                cv2.circle(img, (w - 30, 30), 10, (0, 0, 255), cv2.FILLED)
+                cv2.putText(img, "REC", (w - 80, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+
             cv2.imshow("AI Gesture Controlled Angry Birds", img)
 
             # Keyboard Input Handling
@@ -158,13 +213,31 @@ def main():
                     cv2.setWindowProperty("AI Gesture Controlled Angry Birds", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
                 else:
                     cv2.setWindowProperty("AI Gesture Controlled Angry Birds", cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
-                    cv2.resizeWindow("AI Gesture Controlled Angry Birds", screen_width // 2, screen_height // 2)
+                    cv2.resizeWindow("AI Gesture Controlled Angry Birds", screen_width // 2, screen_height)
+                    cv2.moveWindow("AI Gesture Controlled Angry Birds", screen_width // 2, 0)
                 cv2.setWindowProperty("AI Gesture Controlled Angry Birds", cv2.WND_PROP_TOPMOST, 1)
+            elif key == ord('v'):
+                is_recording = not is_recording
+                if is_recording:
+                    # Using imageio with libx264 ensures H.264 mp4 which works everywhere (WhatsApp, Canva)
+                    # It will automatically adapt to the screen resolution on the first frame
+                    out_video = imageio.get_writer('gesture_recording.mp4', fps=15, codec='libx264', macro_block_size=None)
+                    print("Recording started. Saving to 'gesture_recording.mp4' (Screen + Camera)")
+                else:
+                    if out_video is not None:
+                        out_video.close()
+                        out_video = None
+                    print("Recording stopped.")
 
     except KeyboardInterrupt:
         print("Interrupted by user.")
     finally:
         # Graceful exit
+        if out_video is not None:
+            try:
+                out_video.close()
+            except:
+                pass
         mouse_controller.release()
         camera.release()
         cv2.destroyAllWindows()
